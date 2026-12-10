@@ -186,18 +186,20 @@ jobs:
               )
 
               if "signingConfigs {" not in g:
-                  signing_block = """    signingConfigs {
-              release {
-                  def ksPath = System.getenv("KS_PATH")
-                  if (ksPath != null && file(ksPath).exists()) {
-                      storeFile file(ksPath)
-                      storePassword System.getenv("KS_PASS")
-                      keyAlias System.getenv("K_ALIAS")
-                      keyPassword System.getenv("K_PASS")
-                  }
-              }
-          }
-      buildTypes {"""
+                  signing_block = "\n".join([
+                      "    signingConfigs {",
+                      "        release {",
+                      '            def ksPath = System.getenv("KS_PATH")',
+                      "            if (ksPath != null && file(ksPath).exists()) {",
+                      "                storeFile file(ksPath)",
+                      '                storePassword System.getenv("KS_PASS")',
+                      '                keyAlias System.getenv("K_ALIAS")',
+                      '                keyPassword System.getenv("K_PASS")',
+                      "            }",
+                      "        }",
+                      "    }",
+                      "    buildTypes {"
+                  ])
                   g = g.replace("    buildTypes {", signing_block, 1)
                   g = re.sub(
                       r"(buildTypes\s*\{\s*release\s*\{)",
@@ -211,36 +213,24 @@ jobs:
 
           # 5. android/app/proguard-rules.pro (Reglas R8 seguras >25% ofuscacion sin romper Capacitor/AdMob/WorkManager)
           proguard_path = "android/app/proguard-rules.pro"
-          rules = """
-          # Reglas R8 para Capacitor 6, puentes JS, WorkManager y AdMob
-          -dontwarn **
-          -ignorewarnings
-          -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
-          -keep class com.getcapacitor.** { *; }
-          -keep class com.getcapacitor.annotation.** { *; }
-          -keep @com.getcapacitor.annotation.CapacitorPlugin class * {
-              <init>(...);
-              @com.getcapacitor.annotation.PluginMethod <methods>;
-              @com.getcapacitor.annotation.PermissionCallback <methods>;
-              @com.getcapacitor.annotation.ActivityCallback <methods>;
-          }
-          -keep class * extends com.getcapacitor.Plugin {
-              <init>(...);
-              @com.getcapacitor.annotation.PluginMethod <methods>;
-              @com.getcapacitor.annotation.PermissionCallback <methods>;
-              @com.getcapacitor.annotation.ActivityCallback <methods>;
-          }
-          -keepclassmembers class * {
-              @android.webkit.JavascriptInterface <methods>;
-          }
-          -keep class com.k4nt3r0.micuadrante.** { *; }
-          -keep class com.getcapacitor.BridgeActivity { *; }
-          -keep class * extends androidx.work.Worker { public <init>(android.content.Context, androidx.work.WorkerParameters); }
-          -keep class * extends androidx.work.ListenableWorker { public <init>(android.content.Context, androidx.work.WorkerParameters); }
-          -keep class com.google.android.gms.ads.** { *; }
-          -keep class com.getcapacitor.community.admob.** { *; }
-          -keep class com.google.android.ump.** { *; }
-          """
+          rules = [
+              "# Reglas R8 para Capacitor 6, puentes JS, WorkManager y AdMob",
+              "-dontwarn **",
+              "-ignorewarnings",
+              "-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod",
+              "-keep class com.getcapacitor.** { *; }",
+              "-keep class com.getcapacitor.annotation.** { *; }",
+              "-keep @com.getcapacitor.annotation.CapacitorPlugin class * { *; }",
+              "-keep class * extends com.getcapacitor.Plugin { *; }",
+              "-keepclassmembers class * { @android.webkit.JavascriptInterface <methods>; }",
+              "-keep class com.k4nt3r0.micuadrante.** { *; }",
+              "-keep class com.getcapacitor.BridgeActivity { *; }",
+              "-keep class * extends androidx.work.Worker { public <init>(android.content.Context, androidx.work.WorkerParameters); }",
+              "-keep class * extends androidx.work.ListenableWorker { public <init>(android.content.Context, androidx.work.WorkerParameters); }",
+              "-keep class com.google.android.gms.ads.** { *; }",
+              "-keep class com.getcapacitor.community.admob.** { *; }",
+              "-keep class com.google.android.ump.** { *; }"
+          ]
           existing_pg = ""
           if os.path.exists(proguard_path):
               with open(proguard_path, "r", encoding="utf-8") as f:
@@ -250,7 +240,7 @@ jobs:
               if ln.strip() not in ("-dontobfuscate", "-dontoptimize")
           )
           with open(proguard_path, "w", encoding="utf-8") as f:
-              f.write(cleaned_pg + "\n" + "\n".join(line.strip() for line in rules.splitlines()) + "\n")
+              f.write(cleaned_pg + "\n" + "\n".join(rules) + "\n")
 
           # 6. Proteger splash e iconos frente a shrinkResources (res/raw/keep.xml)
           raw_dir = "android/app/src/main/res/raw"
@@ -301,7 +291,6 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | tr -d ' \n\r\t' | base64 -d > "$KS_PATH"
 
-            # Verificar clave y detectar alias/formato (compatible con PKCS12 y JKS sin romper caracteres especiales)
             export REQ_ALIAS
             DETECTED_ALIAS=$(python3 - << 'PYEOF'
           import os, subprocess, sys
