@@ -41,7 +41,7 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Generar e inyectar iconos Android (blindado con sharp)
+      - name: Generar e inyectar iconos y splash optimizados (sharp)
         run: |
           npm install sharp
           cat << 'EOF' > inject-icons.js
@@ -84,21 +84,36 @@ jobs:
             for (const m of mipmaps) {
               const dir = path.join(resDir, m.folder);
               fs.mkdirSync(dir, { recursive: true });
-              await sharp(master).resize(m.size, m.size).png().toFile(path.join(dir, 'ic_launcher.png'));
-              await sharp(master).resize(m.size, m.size).png().toFile(path.join(dir, 'ic_launcher_round.png'));
+              await sharp(master).resize(m.size, m.size).png({ compressionLevel: 9 }).toFile(path.join(dir, 'ic_launcher.png'));
+              await sharp(master).resize(m.size, m.size).png({ compressionLevel: 9 }).toFile(path.join(dir, 'ic_launcher_round.png'));
               const inner = Math.round(m.fg * 0.72);
               const innerBuf = await sharp(master).resize(inner, inner).png().toBuffer();
               await sharp({ create: { width: m.fg, height: m.fg, channels: 4, background: { r: 4, g: 11, b: 37, alpha: 1 } } })
                 .composite([{ input: innerBuf, gravity: 'center' }])
-                .png()
+                .png({ compressionLevel: 9 })
                 .toFile(path.join(dir, 'ic_launcher_foreground.png'));
             }
+
+            // Splash ligero y comprimido (720x1280) para minimizar consumo de memoria de mapas de bits
+            for (const sub of fs.readdirSync(resDir)) {
+              if (sub.startsWith('drawable-')) {
+                const oldSplash = path.join(resDir, sub, 'splash.png');
+                if (fs.existsSync(oldSplash)) fs.rmSync(oldSplash, { force: true });
+              }
+            }
+            const drawableDir = path.join(resDir, 'drawable');
+            fs.mkdirSync(drawableDir, { recursive: true });
+            const splashIcon = await sharp(master).resize(280, 280).png().toBuffer();
+            await sharp({ create: { width: 720, height: 1280, channels: 4, background: { r: 2, g: 6, b: 23, alpha: 1 } } })
+              .composite([{ input: splashIcon, gravity: 'center' }])
+              .png({ compressionLevel: 9, palette: true })
+              .toFile(path.join(drawableDir, 'splash.png'));
           }
           run().catch(e => { console.error(e); process.exit(1); });
           EOF
           node inject-icons.js
 
-      - name: Inyectar AdMob, Permiso AD_ID, SDK 24-36, R8 DEX y VersionCode
+      - name: Inyectar AdMob, AD_ID, SDK 24-36, R8 DEX, keep.xml, Firma y VersionCode
         env:
           ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
           RUN_NUMBER: ${{ github.run_number }}
@@ -137,7 +152,7 @@ jobs:
               with open(vars_path, "w", encoding="utf-8") as f:
                   f.write(v)
 
-          # 3. android/gradle.properties
+          # 3. android/gradle.properties (Suprimir aviso AGP con SDK 36)
           prop_path = "android/gradle.properties"
           if os.path.exists(prop_path):
               with open(prop_path, "r", encoding="utf-8") as f:
@@ -146,15 +161,21 @@ jobs:
                   with open(prop_path, "a", encoding="utf-8") as f:
                       f.write("\nandroid.suppressUnsupportedCompileSdk=36\n")
 
-          # 4. android/app/build.gradle (VersionCode + activar R8/ofuscacion DEX)
+          # 4. android/app/build.gradle (SDK 24-36, VersionCode, R8 DEX y signingConfig seguro via env)
           gradle_path = "android/app/build.gradle"
           if os.path.exists(gradle_path):
               with open(gradle_path, "r", encoding="utf-8") as f:
                   g = f.read()
+
               run_num = int(os.environ.get("RUN_NUMBER", "1"))
-              new_vc = 140 + run_num
-              g = re.sub(r"versionCode[ \t]+\d+", f"versionCode {new_vc}", g)
-              g = re.sub(r'versionName[ \t]+"[^"]+"', f'versionName "2.1.{run_num}"', g)
+              new_vc = 160 + run_num
+
+              g = re.sub(r"(?m)^([ \t]*minSdk(?:Version)?[ \t]+).+$", r"\g<1>24", g)
+              g = re.sub(r"(?m)^([ \t]*compileSdk(?:Version)?[ \t]+).+$", r"\g<1>36", g)
+              g = re.sub(r"(?m)^([ \t]*targetSdk(?:Version)?[ \t]+).+$", r"\g<1>36", g)
+              g = re.sub(r"(?m)^([ \t]*versionCode[ \t]+)\d+$", rf"\g<1>{new_vc}", g)
+              g = re.sub(r'(?m)^([ \t]*versionName[ \t]+)"[^"]+"$', rf'\g<1>"2.2.{run_num}"', g)
+
               g = g.replace(
                   "minifyEnabled false",
                   "minifyEnabled true\n            shrinkResources true"
@@ -163,14 +184,39 @@ jobs:
                   "getDefaultProguardFile('proguard-android.txt')",
                   "getDefaultProguardFile('proguard-android-optimize.txt')"
               )
+
+              if "signingConfigs {" not in g:
+                  signing_block = """    signingConfigs {
+              release {
+                  def ksPath = System.getenv("KS_PATH")
+                  if (ksPath != null && file(ksPath).exists()) {
+                      storeFile file(ksPath)
+                      storePassword System.getenv("KS_PASS")
+                      keyAlias System.getenv("K_ALIAS")
+                      keyPassword System.getenv("K_PASS")
+                  }
+              }
+          }
+      buildTypes {"""
+                  g = g.replace("    buildTypes {", signing_block, 1)
+                  g = re.sub(
+                      r"(buildTypes\s*\{\s*release\s*\{)",
+                      r"\1\n            signingConfig signingConfigs.release",
+                      g,
+                      count=1
+                  )
+
               with open(gradle_path, "w", encoding="utf-8") as f:
                   f.write(g)
 
-          # 5. android/app/proguard-rules.pro (Proteger Capacitor 6 + AdMob mientras R8 ofusca el resto)
+          # 5. android/app/proguard-rules.pro (Reglas R8 seguras >25% ofuscacion sin romper Capacitor/AdMob/WorkManager)
           proguard_path = "android/app/proguard-rules.pro"
           rules = """
-          # Reglas R8 para Capacitor 6 y AdMob
+          # Reglas R8 para Capacitor 6, puentes JS, WorkManager y AdMob
+          -dontwarn **
+          -ignorewarnings
           -keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
+          -keep class com.getcapacitor.** { *; }
           -keep class com.getcapacitor.annotation.** { *; }
           -keep @com.getcapacitor.annotation.CapacitorPlugin class * {
               <init>(...);
@@ -187,14 +233,34 @@ jobs:
           -keepclassmembers class * {
               @android.webkit.JavascriptInterface <methods>;
           }
-          -keep class com.k4nt3r0.micuadrante.MainActivity { *; }
+          -keep class com.k4nt3r0.micuadrante.** { *; }
           -keep class com.getcapacitor.BridgeActivity { *; }
+          -keep class * extends androidx.work.Worker { public <init>(android.content.Context, androidx.work.WorkerParameters); }
+          -keep class * extends androidx.work.ListenableWorker { public <init>(android.content.Context, androidx.work.WorkerParameters); }
+          -keep class com.google.android.gms.ads.** { *; }
           -keep class com.getcapacitor.community.admob.** { *; }
+          -keep class com.google.android.ump.** { *; }
           """
-          with open(proguard_path, "a", encoding="utf-8") as f:
-              f.write("\n" + "\n".join(line.strip() for line in rules.splitlines()) + "\n")
-          # 6. Nombres localizados de la app en el lanzador Android (values-*/strings.xml)
+          existing_pg = ""
+          if os.path.exists(proguard_path):
+              with open(proguard_path, "r", encoding="utf-8") as f:
+                  existing_pg = f.read()
+          cleaned_pg = "\n".join(
+              ln for ln in existing_pg.splitlines()
+              if ln.strip() not in ("-dontobfuscate", "-dontoptimize")
+          )
+          with open(proguard_path, "w", encoding="utf-8") as f:
+              f.write(cleaned_pg + "\n" + "\n".join(line.strip() for line in rules.splitlines()) + "\n")
+
+          # 6. Proteger splash e iconos frente a shrinkResources (res/raw/keep.xml)
+          raw_dir = "android/app/src/main/res/raw"
+          os.makedirs(raw_dir, exist_ok=True)
+          with open(os.path.join(raw_dir, "keep.xml"), "w", encoding="utf-8") as f:
+              f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@drawable/splash*,@mipmap/*,@color/*" />\n')
+
+          # 7. Nombres localizados de la app en el lanzador Android (values y values-*/strings.xml)
           localized_names = {
+              "values": "Mi Cuadrante",
               "values-es": "Mi Cuadrante",
               "values-en": "MyRoster",
               "values-fr": "MonPlanning",
@@ -217,7 +283,7 @@ jobs:
                   f.write(xml_content)
           EOF
 
-      - name: Firmar y compilar AAB y APK
+      - name: Verificar firma PKCS12/JKS y compilar AAB y APK
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -227,28 +293,68 @@ jobs:
           cd android
           chmod +x gradlew
 
-          KS_PASS="${KEYSTORE_PASSWORD:-MiCuadrante2026!}"
-          K_ALIAS="${KEY_ALIAS:-micuadrante}"
-          K_PASS="${KEY_PASSWORD:-MiCuadrante2026!}"
+          export KS_PATH="$PWD/app/release.keystore"
+          export KS_PASS="${KEYSTORE_PASSWORD:-${KEY_PASSWORD:-MiCuadrante2026!}}"
+          export K_PASS="${KEY_PASSWORD:-$KS_PASS}"
+          REQ_ALIAS="${KEY_ALIAS:-micuadrante}"
 
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | tr -d ' \n\r\t' | base64 --decode > app/release.keystore
+            echo "$KEYSTORE_BASE64" | tr -d ' \n\r\t' | base64 -d > "$KS_PATH"
+
+            # Verificar clave y detectar alias/formato (compatible con PKCS12 y JKS sin romper caracteres especiales)
+            export REQ_ALIAS
+            DETECTED_ALIAS=$(python3 - << 'PYEOF'
+          import os, subprocess, sys
+
+          ks = os.environ["KS_PATH"]
+          pw = os.environ["KS_PASS"]
+          req = os.environ.get("REQ_ALIAS", "micuadrante")
+
+          for stype in ["PKCS12", "JKS"]:
+              res = subprocess.run(
+                  ["keytool", "-list", "-v", "-keystore", ks, "-storetype", stype, "-storepass:env", "KS_PASS"],
+                  capture_output=True, text=True
+              )
+              if res.returncode == 0:
+                  aliases = []
+                  for line in res.stdout.splitlines():
+                      m = None
+                      for prefix in ["Alias name:", "Nombre de alias:"]:
+                          if line.strip().startswith(prefix):
+                              m = line.split(":", 1)[1].strip()
+                      if m:
+                          aliases.append(m)
+                  if req in aliases:
+                      print(req)
+                      sys.exit(0)
+                  if aliases:
+                      print(aliases[0])
+                      sys.exit(0)
+          sys.exit(1)
+          PYEOF
+            ) || {
+              echo "::error::KEYSTORE_PASSWORD / KEY_PASSWORD no abre KEYSTORE_BASE64 o el archivo no es un Keystore PKCS12/JKS valido."
+              exit 1
+            }
+
+            export K_ALIAS="$DETECTED_ALIAS"
+            echo "Firma permanente verificada (PKCS12/JKS). Alias detectado: $K_ALIAS"
+            ./gradlew bundleRelease assembleRelease
           else
+            echo "::warning::Sin KEYSTORE_BASE64 en GitHub Secrets: se compila solo APK de prueba con clave temporal (no se genera AAB de Produccion)."
+            export K_ALIAS="$REQ_ALIAS"
             keytool -genkeypair -v \
-              -keystore app/release.keystore \
+              -keystore "$KS_PATH" \
+              -storetype PKCS12 \
               -alias "$K_ALIAS" \
               -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "$KS_PASS" -keypass "$K_PASS" \
-              -dname "CN=K4NT3R0, OU=Apps, O=K4NT3R0, L=Cadiz, ST=Andalucia, C=ES"
+              -storepass:env KS_PASS -keypass:env K_PASS \
+              -dname "CN=K4NT3R0, OU=Apps, O=Ediciones Kantero, L=Cadiz, ST=Andalucia, C=ES"
+            ./gradlew assembleRelease
           fi
 
-          ./gradlew bundleRelease assembleRelease \
-            -Pandroid.injected.signing.store.file=$PWD/app/release.keystore \
-            -Pandroid.injected.signing.store.password="$KS_PASS" \
-            -Pandroid.injected.signing.key.alias="$K_ALIAS" \
-            -Pandroid.injected.signing.key.password="$K_PASS"
-
       - name: Subir archivo AAB para Google Play
+        if: ${{ env.KEYSTORE_BASE64 != '' || secrets.KEYSTORE_BASE64 != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: MiCuadrante-AAB
