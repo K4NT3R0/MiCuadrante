@@ -1,7 +1,8 @@
 {
+  "id": "./index.html",
   "name": "Mi Cuadrante: Turnos, Jornadas y Horas Extra",
   "short_name": "Mi Cuadrante",
-  "description": "Gestiona turnos rotativos, jornada continua, partida, paradas de 12 horas, bolsa de horas y horas extra de forma local.",
+  "description": "Calendario laboral 100 % local para turnos rotativos, paradas de 12h, oficina, jornada partida, guardias y horas extra.",
   "lang": "es",
   "start_url": "./index.html",
   "scope": "./",
@@ -14,7 +15,25 @@
       "src": "icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

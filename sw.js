@@ -1,4 +1,4 @@
-const CACHE = 'cuadrante-v6';
+const CACHE = 'cuadrante-v7';
 const ASSETS = ['./', 'index.html', 'privacidad.html', 'icon.svg', 'manifest.json'];
 
 self.addEventListener('install', e => {
