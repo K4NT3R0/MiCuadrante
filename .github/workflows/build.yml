@@ -274,6 +274,7 @@ jobs:
           EOF
 
       - name: Verificar firma PKCS12/JKS y compilar AAB y APK
+        id: sign
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -329,6 +330,7 @@ jobs:
             export K_ALIAS="$DETECTED_ALIAS"
             echo "Firma permanente verificada (PKCS12/JKS). Alias detectado: $K_ALIAS"
             ./gradlew bundleRelease assembleRelease
+            echo "has_aab=true" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::Sin KEYSTORE_BASE64 en GitHub Secrets: se compila solo APK de prueba con clave temporal (no se genera AAB de Produccion)."
             export K_ALIAS="$REQ_ALIAS"
@@ -340,10 +342,11 @@ jobs:
               -storepass:env KS_PASS -keypass:env K_PASS \
               -dname "CN=K4NT3R0, OU=Apps, O=Ediciones Kantero, L=Cadiz, ST=Andalucia, C=ES"
             ./gradlew assembleRelease
+            echo "has_aab=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Subir archivo AAB para Google Play
-        if: ${{ env.KEYSTORE_BASE64 != '' || secrets.KEYSTORE_BASE64 != '' }}
+        if: steps.sign.outputs.has_aab == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: MiCuadrante-AAB
