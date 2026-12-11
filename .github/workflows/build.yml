@@ -94,7 +94,6 @@ jobs:
                 .toFile(path.join(dir, 'ic_launcher_foreground.png'));
             }
 
-            // Splash ligero y comprimido (720x1280) para minimizar consumo de memoria de mapas de bits
             for (const sub of fs.readdirSync(resDir)) {
               if (sub.startsWith('drawable-')) {
                 const oldSplash = path.join(resDir, sub, 'splash.png');
@@ -121,7 +120,6 @@ jobs:
           python3 - << 'EOF'
           import os, re
 
-          # 1. AndroidManifest.xml (Permiso AD_ID + Meta-data AdMob)
           manifest_path = "android/app/src/main/AndroidManifest.xml"
           if os.path.exists(manifest_path):
               with open(manifest_path, "r", encoding="utf-8") as f:
@@ -141,7 +139,6 @@ jobs:
               with open(manifest_path, "w", encoding="utf-8") as f:
                   f.write(content)
 
-          # 2. android/variables.gradle (SDK 24-36)
           vars_path = "android/variables.gradle"
           if os.path.exists(vars_path):
               with open(vars_path, "r", encoding="utf-8") as f:
@@ -152,7 +149,6 @@ jobs:
               with open(vars_path, "w", encoding="utf-8") as f:
                   f.write(v)
 
-          # 3. android/gradle.properties (Suprimir aviso AGP con SDK 36)
           prop_path = "android/gradle.properties"
           if os.path.exists(prop_path):
               with open(prop_path, "r", encoding="utf-8") as f:
@@ -161,7 +157,6 @@ jobs:
                   with open(prop_path, "a", encoding="utf-8") as f:
                       f.write("\nandroid.suppressUnsupportedCompileSdk=36\n")
 
-          # 4. android/app/build.gradle (SDK 24-36, VersionCode, R8 DEX y signingConfig seguro via env)
           gradle_path = "android/app/build.gradle"
           if os.path.exists(gradle_path):
               with open(gradle_path, "r", encoding="utf-8") as f:
@@ -211,7 +206,6 @@ jobs:
               with open(gradle_path, "w", encoding="utf-8") as f:
                   f.write(g)
 
-          # 5. android/app/proguard-rules.pro (Reglas R8 seguras >25% ofuscacion sin romper Capacitor/AdMob/WorkManager)
           proguard_path = "android/app/proguard-rules.pro"
           rules = [
               "# Reglas R8 para Capacitor 6, puentes JS, WorkManager y AdMob",
@@ -242,13 +236,11 @@ jobs:
           with open(proguard_path, "w", encoding="utf-8") as f:
               f.write(cleaned_pg + "\n" + "\n".join(rules) + "\n")
 
-          # 6. Proteger splash e iconos frente a shrinkResources (res/raw/keep.xml)
           raw_dir = "android/app/src/main/res/raw"
           os.makedirs(raw_dir, exist_ok=True)
           with open(os.path.join(raw_dir, "keep.xml"), "w", encoding="utf-8") as f:
               f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@drawable/splash*,@mipmap/*,@color/*" />\n')
 
-          # 7. Nombres localizados de la app en el lanzador Android (values y values-*/strings.xml)
           localized_names = {
               "values": "Mi Cuadrante",
               "values-es": "Mi Cuadrante",
@@ -281,15 +273,20 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          set +x
           cd android
           chmod +x gradlew
 
           export KS_PATH="$PWD/app/release.keystore"
-          export KS_PASS="${KEYSTORE_PASSWORD:-${KEY_PASSWORD:-MiCuadrante2026!}}"
+          export KS_PASS="${KEYSTORE_PASSWORD:-${KEY_PASSWORD:-}}"
           export K_PASS="${KEY_PASSWORD:-$KS_PASS}"
           REQ_ALIAS="${KEY_ALIAS:-micuadrante}"
 
           if [ -n "$KEYSTORE_BASE64" ]; then
+            if [ -z "$KS_PASS" ]; then
+              echo "::error::Falta configurar KEYSTORE_PASSWORD o KEY_PASSWORD en GitHub Secrets para abrir KEYSTORE_BASE64."
+              exit 1
+            fi
             echo "$KEYSTORE_BASE64" | tr -d ' \n\r\t' | base64 -d > "$KS_PATH"
 
             export REQ_ALIAS
@@ -297,7 +294,6 @@ jobs:
           import os, subprocess, sys
 
           ks = os.environ["KS_PATH"]
-          pw = os.environ["KS_PASS"]
           req = os.environ.get("REQ_ALIAS", "micuadrante")
 
           for stype in ["PKCS12", "JKS"]:
@@ -308,12 +304,9 @@ jobs:
               if res.returncode == 0:
                   aliases = []
                   for line in res.stdout.splitlines():
-                      m = None
                       for prefix in ["Alias name:", "Nombre de alias:"]:
                           if line.strip().startswith(prefix):
-                              m = line.split(":", 1)[1].strip()
-                      if m:
-                          aliases.append(m)
+                              aliases.append(line.split(":", 1)[1].strip())
                   if req in aliases:
                       print(req)
                       sys.exit(0)
@@ -323,7 +316,7 @@ jobs:
           sys.exit(1)
           PYEOF
             ) || {
-              echo "::error::KEYSTORE_PASSWORD / KEY_PASSWORD no abre KEYSTORE_BASE64 o el archivo no es un Keystore PKCS12/JKS valido."
+              echo "::error::La contrasena configurada en Secrets no abre KEYSTORE_BASE64 o el archivo no es un Keystore PKCS12/JKS valido."
               exit 1
             }
 
@@ -332,8 +325,11 @@ jobs:
             ./gradlew bundleRelease assembleRelease
             echo "has_aab=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::Sin KEYSTORE_BASE64 en GitHub Secrets: se compila solo APK de prueba con clave temporal (no se genera AAB de Produccion)."
+            echo "::warning::Sin KEYSTORE_BASE64 en GitHub Secrets: se compila solo APK de prueba sin generar AAB de Produccion."
             export K_ALIAS="$REQ_ALIAS"
+            TMP_PASS=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+            export KS_PASS="$TMP_PASS"
+            export K_PASS="$TMP_PASS"
             keytool -genkeypair -v \
               -keystore "$KS_PATH" \
               -storetype PKCS12 \
