@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -24,11 +27,26 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Preparar entorno web y Capacitor 6 con AdMob
+      - name: Preparar entorno web y Capacitor 6 con AdMob (Fase 1 Test Ads)
         run: |
           mkdir -p www
-          cp index.html privacidad.html manifest.json sw.js www/ 2>/dev/null || true
+          cp index.html admob-config.js privacidad.html manifest.json sw.js www/ 2>/dev/null || true
           cp icon.svg icon.png icon-192.png icon-512.png icon-maskable-512.png www/ 2>/dev/null || true
+
+          # Forzar SIEMPRE configuracion TEST de Google AdMob en Fase 1 (APK de pruebas sin publicidad real)
+          python3 - << 'PYTEST'
+          import json
+          test_cfg = {
+              "bannerId": "ca-app-pub-3940256099942544/6300978111",
+              "interstitialId": "ca-app-pub-3940256099942544/1033173712",
+              "rewardedId": "ca-app-pub-3940256099942544/5224354917",
+              "isTesting": True,
+              "testingDevices": []
+          }
+          with open("www/admob-config.js", "w", encoding="utf-8") as f:
+              f.write("window.MICUADRANTE_ADMOB_CONFIG = " + json.dumps(test_cfg) + ";\n")
+          PYTEST
+
           if [ ! -f package.json ]; then
             npm init -y
           fi
@@ -112,14 +130,14 @@ jobs:
           EOF
           node inject-icons.js
 
-      - name: Inyectar AdMob, AD_ID, SDK 24-36, R8 DEX, keep.xml, Firma y VersionCode
+      - name: Inyectar AdMob Test (Fase 1), AD_ID, SDK 24-36, R8 DEX, keep.xml, Firma y VersionCode
         env:
-          ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           python3 - << 'EOF'
           import os, re
 
+          # 1. AndroidManifest.xml (Permiso AD_ID + App ID OFICIAL DE PRUEBAS de Google para Fase 1 APK)
           manifest_path = "android/app/src/main/AndroidManifest.xml"
           if os.path.exists(manifest_path):
               with open(manifest_path, "r", encoding="utf-8") as f:
@@ -128,17 +146,21 @@ jobs:
               if "com.google.android.gms.permission.AD_ID" not in content:
                   content = content.replace("</manifest>", '    <uses-permission android:name="com.google.android.gms.permission.AD_ID" />\n</manifest>')
 
-              app_id = os.environ.get("ADMOB_APP_ID", "").strip()
-              if not app_id or "~" not in app_id:
-                  app_id = "ca-app-pub-6672720525194990~3491583985"
-
-              meta_tag = f'<meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="{app_id}"/>'
-              if "com.google.android.gms.ads.APPLICATION_ID" not in content:
+              test_app_id = "ca-app-pub-3940256099942544~3347511713"
+              meta_tag = f'<meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="{test_app_id}"/>'
+              if "com.google.android.gms.ads.APPLICATION_ID" in content:
+                  content = re.sub(
+                      r'<meta-data[^>]*android:name="com\.google\.android\.gms\.ads\.APPLICATION_ID"[^>]*/>',
+                      meta_tag,
+                      content
+                  )
+              else:
                   content = content.replace("</application>", f'        {meta_tag}\n    </application>')
 
               with open(manifest_path, "w", encoding="utf-8") as f:
                   f.write(content)
 
+          # 2. android/variables.gradle (SDK 24-36)
           vars_path = "android/variables.gradle"
           if os.path.exists(vars_path):
               with open(vars_path, "r", encoding="utf-8") as f:
@@ -149,6 +171,7 @@ jobs:
               with open(vars_path, "w", encoding="utf-8") as f:
                   f.write(v)
 
+          # 3. android/gradle.properties
           prop_path = "android/gradle.properties"
           if os.path.exists(prop_path):
               with open(prop_path, "r", encoding="utf-8") as f:
@@ -157,19 +180,20 @@ jobs:
                   with open(prop_path, "a", encoding="utf-8") as f:
                       f.write("\nandroid.suppressUnsupportedCompileSdk=36\n")
 
+          # 4. android/app/build.gradle (SDK 24-36, VersionCode 180+, R8 DEX y signingConfig seguro)
           gradle_path = "android/app/build.gradle"
           if os.path.exists(gradle_path):
               with open(gradle_path, "r", encoding="utf-8") as f:
                   g = f.read()
 
               run_num = int(os.environ.get("RUN_NUMBER", "1"))
-              new_vc = 160 + run_num
+              new_vc = 180 + run_num
 
               g = re.sub(r"(?m)^([ \t]*minSdk(?:Version)?[ \t]+).+$", r"\g<1>24", g)
               g = re.sub(r"(?m)^([ \t]*compileSdk(?:Version)?[ \t]+).+$", r"\g<1>36", g)
               g = re.sub(r"(?m)^([ \t]*targetSdk(?:Version)?[ \t]+).+$", r"\g<1>36", g)
               g = re.sub(r"(?m)^([ \t]*versionCode[ \t]+)\d+$", rf"\g<1>{new_vc}", g)
-              g = re.sub(r'(?m)^([ \t]*versionName[ \t]+)"[^"]+"$', rf'\g<1>"2.2.{run_num}"', g)
+              g = re.sub(r'(?m)^([ \t]*versionName[ \t]+)"[^"]+"$', rf'\g<1>"5.1.{run_num}"', g)
 
               g = g.replace(
                   "minifyEnabled false",
@@ -206,6 +230,7 @@ jobs:
               with open(gradle_path, "w", encoding="utf-8") as f:
                   f.write(g)
 
+          # 5. android/app/proguard-rules.pro (R8 seguro >25% ofuscacion sin romper Capacitor/AdMob/WorkManager)
           proguard_path = "android/app/proguard-rules.pro"
           rules = [
               "# Reglas R8 para Capacitor 6, puentes JS, WorkManager y AdMob",
@@ -236,11 +261,13 @@ jobs:
           with open(proguard_path, "w", encoding="utf-8") as f:
               f.write(cleaned_pg + "\n" + "\n".join(rules) + "\n")
 
+          # 6. Proteger splash e iconos frente a shrinkResources (res/raw/keep.xml)
           raw_dir = "android/app/src/main/res/raw"
           os.makedirs(raw_dir, exist_ok=True)
           with open(os.path.join(raw_dir, "keep.xml"), "w", encoding="utf-8") as f:
               f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@drawable/splash*,@mipmap/*,@color/*" />\n')
 
+          # 7. Nombres localizados de la app en el lanzador Android (6 idiomas)
           localized_names = {
               "values": "Mi Cuadrante",
               "values-es": "Mi Cuadrante",
@@ -265,13 +292,18 @@ jobs:
                   f.write(xml_content)
           EOF
 
-      - name: Verificar firma PKCS12/JKS y compilar AAB y APK
+      - name: Verificar firma y compilar Fase 1 (APK Test Ads) y Fase 2 (AAB Google Play)
         id: sign
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
+          ADMOB_BANNER_ID: ${{ secrets.ADMOB_BANNER_ID }}
+          ADMOB_INTERSTITIAL_ID: ${{ secrets.ADMOB_INTERSTITIAL_ID }}
+          ADMOB_REWARDED_ID: ${{ secrets.ADMOB_REWARDED_ID }}
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           set +x
           cd android
@@ -281,6 +313,7 @@ jobs:
           export KS_PASS="${KEYSTORE_PASSWORD:-${KEY_PASSWORD:-}}"
           export K_PASS="${KEY_PASSWORD:-$KS_PASS}"
           REQ_ALIAS="${KEY_ALIAS:-micuadrante}"
+          APP_VER="5.1.${RUN_NUMBER}"
 
           if [ -n "$KEYSTORE_BASE64" ]; then
             if [ -z "$KS_PASS" ]; then
@@ -322,10 +355,64 @@ jobs:
 
             export K_ALIAS="$DETECTED_ALIAS"
             echo "Firma permanente verificada (PKCS12/JKS). Alias detectado: $K_ALIAS"
-            ./gradlew bundleRelease assembleRelease
+
+            # FASE 1: Compilar APK de pruebas SIEMPRE con anuncios TEST de Google (ZERO publicidad real)
+            ./gradlew assembleRelease
+            mkdir -p ../dist
+            cp -f app/build/outputs/apk/release/*.apk "../dist/MiCuadrante-v${APP_VER}-APK-Pruebas-TestAds.apk"
+
+            # FASE 2: Inyectar IDs REALES de AdMob EXCLUSIVAMENTE para el .aab de Google Play
+            cd ..
+            python3 - << 'PYPROD'
+          import os, re, json
+
+          app_id = os.environ.get("ADMOB_APP_ID", "").strip()
+          if not app_id or "~" not in app_id:
+              app_id = "ca-app-pub-6672720525194990~3491583985"
+
+          ban_id = os.environ.get("ADMOB_BANNER_ID", "").strip()
+          if not ban_id or "/" not in ban_id:
+              ban_id = "ca-app-pub-6672720525194990/8552338976"
+
+          int_id = os.environ.get("ADMOB_INTERSTITIAL_ID", "").strip()
+          if not int_id or "/" not in int_id:
+              int_id = "ca-app-pub-6672720525194990/6095510680"
+
+          rew_id = os.environ.get("ADMOB_REWARDED_ID", "").strip()
+          if not rew_id or "/" not in rew_id:
+              rew_id = "ca-app-pub-3940256099942544/5224354917"
+
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          with open(manifest_path, "r", encoding="utf-8") as f:
+              m = f.read()
+          meta_tag = f'<meta-data android:name="com.google.android.gms.ads.APPLICATION_ID" android:value="{app_id}"/>'
+          m = re.sub(
+              r'<meta-data[^>]*android:name="com\.google\.android\.gms\.ads\.APPLICATION_ID"[^>]*/>',
+              meta_tag,
+              m
+          )
+          with open(manifest_path, "w", encoding="utf-8") as f:
+              f.write(m)
+
+          prod_cfg = {
+              "bannerId": ban_id,
+              "interstitialId": int_id,
+              "rewardedId": rew_id,
+              "isTesting": False,
+              "testingDevices": []
+          }
+          with open("www/admob-config.js", "w", encoding="utf-8") as f:
+              f.write("window.MICUADRANTE_ADMOB_CONFIG = " + json.dumps(prod_cfg) + ";\n")
+          print("Inyectados IDs REALES de AdMob (isTesting: false) EXCLUSIVAMENTE para el AAB de Google Play.")
+          PYPROD
+
+            npx cap copy android
+            cd android
+            ./gradlew bundleRelease
+            cp -f app/build/outputs/bundle/release/*.aab "../dist/MiCuadrante-v${APP_VER}-GooglePlay.aab"
             echo "has_aab=true" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::Sin KEYSTORE_BASE64 en GitHub Secrets: se compila solo APK de prueba sin generar AAB de Produccion."
+            echo "::warning::Sin KEYSTORE_BASE64 en GitHub Secrets: se compila solo APK de pruebas (con anuncios TEST, sin AAB de Produccion)."
             export K_ALIAS="$REQ_ALIAS"
             TMP_PASS=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
             export KS_PASS="$TMP_PASS"
@@ -338,18 +425,22 @@ jobs:
               -storepass:env KS_PASS -keypass:env K_PASS \
               -dname "CN=K4NT3R0, OU=Apps, O=Ediciones Kantero, L=Cadiz, ST=Andalucia, C=ES"
             ./gradlew assembleRelease
+            mkdir -p ../dist
+            cp -f app/build/outputs/apk/release/*.apk "../dist/MiCuadrante-v${APP_VER}-APK-Pruebas-TestAds.apk"
             echo "has_aab=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Subir archivo AAB para Google Play
-        if: steps.sign.outputs.has_aab == 'true'
-        uses: actions/upload-artifact@v4
+      - name: Publicar APK (Test Ads) y AAB (Google Play) en GitHub Releases
+        uses: softprops/action-gh-release@v2
         with:
-          name: MiCuadrante-AAB
-          path: android/app/build/outputs/bundle/release/*.aab
-
-      - name: Subir archivo APK para prueba directa
-        uses: actions/upload-artifact@v4
-        with:
-          name: MiCuadrante-APK
-          path: android/app/build/outputs/apk/release/*.apk
+          tag_name: v5.1.${{ github.run_number }}
+          name: Mi Cuadrante v5.1.${{ github.run_number }}
+          body: |
+            Compilacion automatica de **Mi Cuadrante** (Ediciones Kantero):
+            - **APK de pruebas (`*-APK-Pruebas-TestAds.apk`):** compilado SIEMPRE con IDs oficiales de prueba de Google AdMob (`isTesting: true`, cero publicidad real).
+            - **AAB de Google Play (`*-GooglePlay.aab`):** firmado con llave permanente y con IDs reales de AdMob (solo se genera cuando `KEYSTORE_BASE64` esta configurado en Secrets).
+            - Optimizado con R8 DEX, SDK 36, consentimiento UMP y gestion de memoria P90.
+          files: |
+            dist/*.apk
+            dist/*.aab
+          fail_on_unmatched_files: false
