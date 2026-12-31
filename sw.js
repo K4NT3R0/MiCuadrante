@@ -1,5 +1,5 @@
-const CACHE = 'cuadrante-v9';
-const ASSETS = ['./', 'index.html', 'privacidad.html', 'icon.svg', 'manifest.json'];
+const CACHE = 'cuadrante-v10';
+const ASSETS = ['./', 'index.html', 'admob-config.js', 'privacidad.html', 'icon.svg', 'manifest.json'];
 
 self.addEventListener('install', e => {
   e.waitUntil(
